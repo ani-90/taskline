@@ -4,6 +4,7 @@ from taskline.agent import run_agent
 from taskline.definitions import AgentConfig, Tool, Transient
 from taskline.errors import ConflictError, ValidationError
 from taskline.queue import Queue
+from taskline.worker import work_one
 
 __all__ = [
     "AgentConfig",
@@ -13,4 +14,5 @@ __all__ = [
     "Transient",
     "ValidationError",
     "run_agent",
+    "work_one",
 ]
