@@ -11,7 +11,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-from taskline.errors import ConflictError
+from taskline.errors import ConflictError, ValidationError
 from taskline.jsonutil import dumps_strict
 from taskline.validation import validate_request
 
@@ -110,6 +110,16 @@ class Queue:
         self._db.execute("COMMIT")
 
     def _reap_expired(self, now):
+        """Apply everything time has decided: lapsed leases and lapsed tombstones."""
+        self._reap_expired_leases(now)
+        # A tombstone is gone when now >= created + ttl, so after this a row that
+        # still exists is alive.
+        self._db.execute(
+            "DELETE FROM tombstones WHERE created + ? <= ?",
+            (self._tombstone_ttl_seconds, now),
+        )
+
+    def _reap_expired_leases(self, now):
         """Take back every lease that has run out: requeue the run, or kill it."""
         # A lease is expired when now >= expiry. Clearing the token means no
         # token can ever match this run again; the next claim issues a new one.
@@ -139,23 +149,32 @@ class Queue:
             existing = self._select_run(wanted["run_id"])
             if existing is not None:
                 return _answer_for_existing(existing, wanted)
-            self._insert_queued(wanted)
+            if self._has_tombstone(wanted["run_id"]):
+                self._insert_run(wanted, "stopped")  # the stop arrived first
+                self._db.execute("DELETE FROM tombstones WHERE run_id = ?", (wanted["run_id"],))
+                return "refused_stopped"
+            self._insert_run(wanted, "queued")
         return "accepted"
 
     def _select_run(self, run_id):
         return self._db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
 
-    def _insert_queued(self, request):
+    def _has_tombstone(self, run_id):
+        row = self._db.execute("SELECT 1 FROM tombstones WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None
+
+    def _insert_run(self, request, state):
         budget = request["budget"]
         self._db.execute(
             "INSERT INTO runs (run_id, user_id, task, priority, budget_json, state) "
-            "VALUES (?, ?, ?, ?, ?, 'queued')",
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 request["run_id"],
                 request["user_id"],
                 request["task"],
                 request["priority"],
                 None if budget is None else dumps_strict(budget),
+                state,
             ),
         )
 
@@ -199,6 +218,76 @@ class Queue:
             )
             return True
 
+    # -- finish a run ----------------------------------------------------
+
+    def complete(self, run_id, lease_token, result):
+        """Store the result and mark the run done, if this token still holds the lease."""
+        with self._txn() as now:
+            if not _holds_lease(self._select_run(run_id), lease_token, now):
+                return False  # checked first: a stale worker never gets an exception
+            result_json = _encode_result(result)  # raises -> rolled back, still running
+            self._db.execute(
+                "UPDATE runs SET state = 'done', result_json = ?, error = NULL, "
+                "lease_token = NULL, lease_expiry = NULL WHERE run_id = ?",
+                (result_json, run_id),
+            )
+            return True
+
+    def fail(self, run_id, lease_token, error, retryable):
+        """Record a failure: failed, or queued again after a backoff, or dead."""
+        if not isinstance(error, str):
+            raise ValidationError("error must be a string")
+        with self._txn() as now:
+            row = self._select_run(run_id)
+            if not _holds_lease(row, lease_token, now):
+                return False
+            if not retryable:
+                self._end_run(run_id, "failed", error)
+            elif row["attempts"] < self._max_attempts:
+                delay = self._backoff_base_seconds * 2 ** (row["attempts"] - 1)
+                self._requeue(run_id, error, not_before=now + delay)
+            else:
+                self._end_run(run_id, "dead", error)
+            return True
+
+    def _end_run(self, run_id, state, error):
+        self._db.execute(
+            "UPDATE runs SET state = ?, error = ?, lease_token = NULL, lease_expiry = NULL "
+            "WHERE run_id = ?",
+            (state, error, run_id),
+        )
+
+    def _requeue(self, run_id, error, not_before):
+        self._db.execute(
+            "UPDATE runs SET state = 'queued', error = ?, not_before = ?, "
+            "lease_token = NULL, lease_expiry = NULL WHERE run_id = ?",
+            (error, not_before, run_id),
+        )
+
+    # -- stop ------------------------------------------------------------
+
+    def stop(self, run_id):
+        """Stop a run for good, or remember the stop if the run has not arrived yet."""
+        with self._txn() as now:
+            row = self._select_run(run_id)
+            if row is None:
+                self._remember_stop(run_id, now)
+                return "tombstoned"
+            if row["state"] not in ("queued", "running"):
+                return "already_finished"
+            self._db.execute(
+                "UPDATE runs SET state = 'stopped', lease_token = NULL, lease_expiry = NULL, "
+                "not_before = NULL WHERE run_id = ?",
+                (run_id,),
+            )
+            return "stopped"
+
+    def _remember_stop(self, run_id, now):
+        # REPLACE: a second stop for the same unknown run restarts the clock.
+        self._db.execute(
+            "INSERT OR REPLACE INTO tombstones (run_id, created) VALUES (?, ?)", (run_id, now)
+        )
+
     # -- read ------------------------------------------------------------
 
     def get(self, run_id):
@@ -235,6 +324,13 @@ def _holds_lease(row, lease_token, now):
         and row["lease_token"] == lease_token
         and now < row["lease_expiry"]
     )
+
+
+def _encode_result(result):
+    try:
+        return dumps_strict(result)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError("result cannot be encoded as JSON") from exc
 
 
 def _claimed(row, lease_token):
