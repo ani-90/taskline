@@ -75,9 +75,13 @@ class Queue:
     def _connect(db_path):
         # isolation_level=None: sqlite3 starts no transactions on its own;
         # _txn() issues BEGIN and COMMIT explicitly.
+        #
+        # The default rollback journal is kept on purpose, not WAL. Every method
+        # takes the write lock, so WAL's one benefit (readers not blocking the
+        # writer) would never apply, and converting a new file to WAL races when
+        # several processes open it together.
         db = sqlite3.connect(db_path, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode=WAL")  # readers do not block the writer
         return db
 
     def _create_schema(self):
