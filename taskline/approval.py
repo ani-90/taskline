@@ -16,8 +16,5 @@ def ask_user(approve, question):
 
 
 def _is_yes(answer, input_id):
-    return (
-        isinstance(answer, dict)
-        and answer.get("input_id") == input_id
-        and answer.get("decision") == "approve"
-    )
+    # "Approved only by {"input_id": <the same id>, "decision": "approve"}": exactly that.
+    return isinstance(answer, dict) and answer == {"input_id": input_id, "decision": "approve"}
