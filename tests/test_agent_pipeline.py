@@ -198,6 +198,21 @@ def test_calls_that_never_got_past_row_3_do_not_count_toward_a_loop():
     assert all(error_of(turn).startswith(("bad_args", "unknown_tool")) for turn in turns)
 
 
+def test_a_call_that_never_got_past_row_3_neither_counts_nor_breaks_a_run_of_identical_calls():
+    # "Only calls that got past row 3 count": a bad-args call in between is not part
+    # of the sequence at all, so the two valid searches are still consecutive.
+    spy = Spy("found")
+    pipeline = make_pipeline([search_tool(spy)], max_invalid_replies=99)
+
+    pipeline.tool_call(search("same"))
+    pipeline.tool_call(ToolCall("search", {"query": 5}))  # bad args: ignored by the loop count
+    pipeline.tool_call(search("same"))
+    third = pipeline.tool_call(search("same"))  # the 3rd valid identical call
+
+    assert error_of(third).startswith("loop")
+    assert len(spy.calls) == 2
+
+
 def test_a_loop_blocked_call_still_resets_the_invalid_count():
     pipeline = make_pipeline([search_tool()], max_invalid_replies=2)
     pipeline.bad_reply("x")
