@@ -6,6 +6,7 @@ acting on the same run at the same time.
 """
 
 import json
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -35,6 +36,7 @@ _SCHEMA = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS runs_by_state ON runs (state, priority DESC, seq)",
+    "CREATE INDEX IF NOT EXISTS runs_by_user ON runs (user_id, state)",
     """
     CREATE TABLE IF NOT EXISTS tombstones (
         run_id  TEXT PRIMARY KEY,
@@ -79,26 +81,50 @@ class Queue:
         return db
 
     def _create_schema(self):
-        with self._txn():
+        with self._txn(reap=False):  # the runs table may not exist yet
             for statement in _SCHEMA:
                 self._db.execute(statement)
 
     @contextmanager
-    def _txn(self):
+    def _txn(self, *, reap=True):
         """One write transaction: commit if the block ends, roll back if it raises.
 
         BEGIN IMMEDIATE takes the write lock before the first read, so two
         callers cannot both see "no such run" and then both insert it.
+
+        The clock is read once, after the lock is held, and handed to the block
+        as `now`. Expired leases are dealt with first, so every method sees the
+        state as it is at `now`, even if nobody has called claim().
         """
         if self._db is None:
             raise RuntimeError("this Queue is closed")
         self._db.execute("BEGIN IMMEDIATE")
         try:
-            yield
+            now = self._clock()
+            if reap:
+                self._reap_expired(now)
+            yield now
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
         self._db.execute("COMMIT")
+
+    def _reap_expired(self, now):
+        """Take back every lease that has run out: requeue the run, or kill it."""
+        # A lease is expired when now >= expiry. Clearing the token means no
+        # token can ever match this run again; the next claim issues a new one.
+        self._db.execute(
+            "UPDATE runs SET state = 'dead', error = 'lease_expired', "
+            "lease_token = NULL, lease_expiry = NULL "
+            "WHERE state = 'running' AND lease_expiry <= ? AND attempts >= ?",
+            (now, self._max_attempts),
+        )
+        self._db.execute(
+            "UPDATE runs SET state = 'queued', lease_token = NULL, lease_expiry = NULL, "
+            "not_before = NULL "
+            "WHERE state = 'running' AND lease_expiry <= ? AND attempts < ?",
+            (now, self._max_attempts),
+        )
 
     def close(self):
         if self._db is not None:
@@ -133,6 +159,46 @@ class Queue:
             ),
         )
 
+    # -- claim and lease -------------------------------------------------
+
+    def claim(self):
+        """Give the next eligible run to a worker, under a fresh lease, or None."""
+        with self._txn() as now:
+            row = self._next_claimable(now)
+            if row is None:
+                return None
+            token = secrets.token_hex(16)
+            self._db.execute(
+                "UPDATE runs SET state = 'running', attempts = attempts + 1, "
+                "lease_token = ?, lease_expiry = ?, not_before = NULL WHERE run_id = ?",
+                (token, now + self._lease_seconds, row["run_id"]),
+            )
+            return _claimed(row, token)
+
+    def _next_claimable(self, now):
+        """Highest priority first, then oldest; skip runs that are waiting or whose
+        user already has per_user_limit runs going."""
+        return self._db.execute(
+            "SELECT * FROM runs r "
+            "WHERE r.state = 'queued' "
+            "  AND (r.not_before IS NULL OR r.not_before <= ?) "
+            "  AND (SELECT COUNT(*) FROM runs x "
+            "        WHERE x.user_id = r.user_id AND x.state = 'running') < ? "
+            "ORDER BY r.priority DESC, r.seq ASC LIMIT 1",
+            (now, self._per_user_limit),
+        ).fetchone()
+
+    def heartbeat(self, run_id, lease_token):
+        """Extend the lease to now + lease_seconds if this token still holds it."""
+        with self._txn() as now:
+            if not _holds_lease(self._select_run(run_id), lease_token, now):
+                return False
+            self._db.execute(
+                "UPDATE runs SET lease_expiry = ? WHERE run_id = ?",
+                (now + self._lease_seconds, run_id),
+            )
+            return True
+
     # -- read ------------------------------------------------------------
 
     def get(self, run_id):
@@ -159,6 +225,21 @@ def _request_of(row):
         "priority": row["priority"],
         "budget": None if budget_json is None else json.loads(budget_json),
     }
+
+
+def _holds_lease(row, lease_token, now):
+    """True only for the current token, on a running run, before its expiry."""
+    return (
+        row is not None
+        and row["state"] == "running"
+        and row["lease_token"] == lease_token
+        and now < row["lease_expiry"]
+    )
+
+
+def _claimed(row, lease_token):
+    """What claim() hands to the worker: the request, the attempt number and the token."""
+    return {**_request_of(row), "attempt": row["attempts"] + 1, "lease_token": lease_token}
 
 
 def _answer_for_existing(row, wanted):
