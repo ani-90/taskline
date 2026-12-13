@@ -137,3 +137,14 @@ def test_call_tool_passes_the_args_as_keywords():
 def test_call_tool_lets_other_exceptions_through():
     with pytest.raises(ZeroDivisionError):
         call_tool(Tool("t", lambda: 1 / 0), {}, transient_retries=3)
+
+
+def test_an_exception_whose_own_text_cannot_be_read_is_still_a_tool_error():
+    class Unprintable(Exception):
+        def __str__(self):
+            raise RuntimeError("cannot print me")
+
+    pipeline, turn = run(Spy(Unprintable()))
+    assert turn.observation["ok"] is False
+    assert error_of(turn).startswith("tool_error: Unprintable")
+    assert oks(pipeline) == [False]

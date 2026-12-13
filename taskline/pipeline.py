@@ -153,6 +153,9 @@ class ToolPipeline:
 
     @staticmethod
     def _error_text(call, tool, error):
-        message = str(error)
+        try:
+            message = str(error)
+        except Exception:  # an exception whose own __str__ fails must not crash the run
+            message = "(error text unavailable)"
         text = f"{type(error).__name__}: {message}" if message else type(error).__name__
         return scrub_text(tool, call.args, text)

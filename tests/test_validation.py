@@ -162,3 +162,15 @@ def test_bad_amounts_are_refused(bad):
 @pytest.mark.parametrize("bad", ["inr", "IN", "INRX", "I1R", "İNR", "IN ", "", 5, None])
 def test_bad_currencies_are_refused(bad):
     refused(request(budget={"amount_minor": 1, "currency": bad}))
+
+
+def test_a_task_that_cannot_be_stored_as_text_is_a_validation_error():
+    # A lone surrogate is a valid Python str but has no UTF-8 form, so the database
+    # could not store it. It must be refused cleanly, not crash inside sqlite.
+    with pytest.raises(ValidationError):
+        validate_request(request(task="a\ud800b"))
+
+
+def test_ordinary_unusual_text_is_still_fine():
+    for task in ("a\x00b", "\U0001F680 to Mysuru", "café"):
+        assert validate_request(request(task=task))["task"] == task

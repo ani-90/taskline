@@ -164,3 +164,24 @@ def test_close_twice_is_harmless_and_a_closed_queue_refuses_work(db_path):
 
     with pytest.raises(RuntimeError):
         queue.get("r1")
+
+
+def test_a_user_id_larger_than_sqlite_can_hold_still_works(queue):
+    # "an integer above 0" has no upper bound; SQLite's own integers stop at 2**63 - 1.
+    huge = 2**70
+    assert queue.submit(request(user_id=huge)) == "accepted"
+    assert queue.submit(request(user_id=huge)) == "duplicate"
+    with pytest.raises(ConflictError):
+        queue.submit(request(user_id=huge + 1))
+    assert queue.claim()["user_id"] == huge
+    assert queue.get("r1")["user_id"] == huge
+
+
+def test_the_per_user_limit_still_groups_huge_user_ids(db_path):
+    queue = Queue(db_path, Clock(), per_user_limit=1)
+    huge = 2**70
+    queue.submit(request("a", user_id=huge))
+    queue.submit(request("b", user_id=huge))
+    queue.submit(request("c", user_id=huge + 1))
+    assert [queue.claim()["run_id"], queue.claim()["run_id"], queue.claim()] == ["a", "c", None]
+    queue.close()

@@ -24,7 +24,9 @@ def run_agent(model, tools, task, *, config=None, approve=None, should_stop=None
             return _outcome("stopped", "stopped", None, pipeline, model_calls)
         trim_context(messages, config.max_context_chars)
         # The model gets a copy, so nothing it does to its input can change our record.
-        reply = model(copy.deepcopy(messages))
+        # Every message is a flat {"role": str, "content": str}, so a shallow copy of
+        # each one is a full copy (deepcopy made long runs take minutes).
+        reply = model([dict(message) for message in messages])
         model_calls += 1
 
         parsed = parse_reply(reply)

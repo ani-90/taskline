@@ -67,6 +67,10 @@ def _validate_task(value):
         raise ValidationError(f"task must be a string of 1 to {_MAX_TASK_CHARS} characters")
     if not value.strip():
         raise ValidationError("task must not be only whitespace")
+    try:
+        value.encode("utf-8")  # the database stores text as UTF-8; a lone surrogate cannot be
+    except UnicodeEncodeError:
+        raise ValidationError("task must be valid text") from None
     return value  # stored exactly as given, never stripped
 
 

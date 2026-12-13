@@ -22,7 +22,7 @@ _SCHEMA = (
     CREATE TABLE IF NOT EXISTS runs (
         seq          INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id       TEXT    NOT NULL UNIQUE,
-        user_id      INTEGER NOT NULL,
+        user_id      TEXT    NOT NULL,
         task         TEXT    NOT NULL,
         priority     INTEGER NOT NULL,
         budget_json  TEXT,
@@ -174,7 +174,7 @@ class Queue:
             "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 request["run_id"],
-                request["user_id"],
+                str(request["user_id"]),  # text: an int can exceed what SQLite stores
                 request["task"],
                 request["priority"],
                 None if budget is None else dumps_strict(budget),
@@ -313,7 +313,7 @@ def _request_of(row):
     budget_json = row["budget_json"]
     return {
         "run_id": row["run_id"],
-        "user_id": row["user_id"],
+        "user_id": int(row["user_id"]),
         "task": row["task"],
         "priority": row["priority"],
         "budget": None if budget_json is None else json.loads(budget_json),
