@@ -1,4 +1,6 @@
-"""What happens to one model reply: rows 1 to 9 of the assignment, in order.
+"""What happens to one model reply. The checks run in a fixed order and the first
+that applies decides: not a valid reply, unknown tool, wrong arguments, repeated
+call, declined earlier, not approved now, tool failed, tool succeeded.
 
 A ToolPipeline lives for one run. It remembers the steps taken, the replies that
 were invalid in a row, the last call and how often it repeated, and the calls
@@ -55,12 +57,12 @@ class ToolPipeline:
         self._repeats = 0
         self._declined = []  # (tool name, args) the user said no to
 
-    # -- row 1: not a tool call ------------------------------------------
+    # -- a reply that is not a tool call --------------------------------
 
     def bad_reply(self, reason):
         return self._invalid(error_observation(BAD_REPLY, reason))
 
-    # -- rows 2 to 9: a tool call ----------------------------------------
+    # -- a tool call: the checks below run in order ---------------------
 
     def tool_call(self, call):
         tool = self._tools.get(call.tool)
@@ -71,7 +73,7 @@ class ToolPipeline:
         if problem:
             self._add_step(call, tool, ok=False)
             return self._invalid(error_observation(BAD_ARGS, problem))
-        self._invalid_in_a_row = 0  # a call that got past row 3 resets the count
+        self._invalid_in_a_row = 0  # a call whose tool and arguments are valid resets the invalid-reply count
         return self._valid_call(call, tool)
 
     def _valid_call(self, call, tool):

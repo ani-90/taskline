@@ -1,4 +1,4 @@
-"""Row 3 of the pipeline: do the args the model sent fit the tool?"""
+"""Do the args the model sent fit the tool? Same names, exact types, nothing extra."""
 
 
 def check_args(tool, args):
