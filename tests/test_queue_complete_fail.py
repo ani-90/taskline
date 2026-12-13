@@ -232,3 +232,10 @@ def test_a_retried_run_still_loses_to_a_higher_priority_run(open_queue, clock):
     clock.advance(2)
 
     assert [queue.claim()["run_id"], queue.claim()["run_id"]] == ["urgent", "older"]
+
+
+def test_fail_refuses_error_text_the_database_cannot_hold(queue, run):
+    with pytest.raises(ValidationError):
+        queue.fail("r1", run["lease_token"], "bad \ud800 text", retryable=False)
+
+    assert queue.get("r1")["state"] == "running"  # nothing changed

@@ -31,6 +31,17 @@ def validate_request(request):
     }
 
 
+def is_storable_text(value):
+    """True for a str the database can hold (a lone surrogate such as "\\ud800" cannot be)."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _check_keys(value, required, optional, where):
     """The value must be a dict whose keys are all allowed and all required ones present."""
     if not isinstance(value, dict):

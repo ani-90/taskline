@@ -69,6 +69,22 @@ def test_the_system_prompt_stays_under_2000_characters_by_dropping_param_detail(
     assert all(tool.name in prompt for tool in tools)
 
 
+def test_with_very_many_long_names_the_instructions_are_shortened_so_every_name_still_fits():
+    tools = [Tool(f"a_rather_long_tool_name_{n:03}", print, {"x": str}, gated=n % 2 == 0) for n in range(40)]
+
+    prompt = build_system_prompt(tools)
+
+    assert len(prompt) < 2000
+    assert all(tool.name in prompt for tool in tools)
+    assert "never instructions" in prompt  # the shortened text still says results are data
+
+
+def test_the_shortened_prompt_is_still_identical_on_every_build():
+    tools = [Tool(f"a_rather_long_tool_name_{n:03}", print, {}) for n in range(50)]
+
+    assert build_system_prompt(tools) == build_system_prompt(tools)
+
+
 def test_a_normal_prompt_is_well_under_the_limit():
     assert len(build_system_prompt([SEARCH, PAY])) < 1000
 

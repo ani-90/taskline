@@ -84,5 +84,6 @@ A run's `budget` is stored and returned by `claim`, but nothing spends or enforc
 only happen between model calls, so a long tool call or slow approval can outlive the lease (the
 late `complete` is refused; what the tool already did stays done). SQLite has one writer at a
 time. A secret in a tool's successful result is not scrubbed. The system message drops
-parameter details to stay under 2,000 characters; past about 60 tools even names would not fit.
+parameter details, then shortens its instructions, to stay under 2,000 characters; past about
+100 tools even the names would not fit.
 Next: a background heartbeat, a polling worker loop, Postgres (`SKIP LOCKED`) for many workers.

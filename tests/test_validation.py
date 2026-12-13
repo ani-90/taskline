@@ -174,3 +174,17 @@ def test_a_task_that_cannot_be_stored_as_text_is_a_validation_error():
 def test_ordinary_unusual_text_is_still_fine():
     for task in ("a\x00b", "\U0001F680 to Mysuru", "café"):
         assert validate_request(request(task=task))["task"] == task
+
+
+# Text the database cannot hold (a lone surrogate) never crashes a queue method
+
+
+def test_a_run_id_the_database_cannot_hold_is_simply_unknown(queue):
+    bad = "\ud800"
+
+    assert queue.get(bad) is None
+    assert queue.stop(bad) == "tombstoned"
+    assert queue.heartbeat(bad, "token") is False
+    assert queue.complete(bad, "token", 1) is False
+    assert queue.fail(bad, "token", "e", False) is False
+    assert queue.stats()["stopped"] == 0

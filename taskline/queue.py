@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from taskline.errors import ConflictError, ValidationError
 from taskline.jsonutil import dumps_strict
-from taskline.validation import validate_request
+from taskline.validation import is_storable_text, validate_request
 
 STATES = ("queued", "running", "done", "failed", "dead", "stopped")
 
@@ -161,6 +161,8 @@ class Queue:
         return "accepted"
 
     def _select_run(self, run_id):
+        if isinstance(run_id, str) and not is_storable_text(run_id):
+            return None  # no run can have an id like this, and sqlite cannot even look for it
         return self._db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
 
     def _has_tombstone(self, run_id):
@@ -239,8 +241,8 @@ class Queue:
 
     def fail(self, run_id, lease_token, error, retryable):
         """Record a failure: failed, or queued again after a backoff, or dead."""
-        if not isinstance(error, str):
-            raise ValidationError("error must be a string")
+        if not is_storable_text(error):
+            raise ValidationError("error must be text")
         with self._txn() as now:
             row = self._select_run(run_id)
             if not _holds_lease(row, lease_token, now):
@@ -287,6 +289,8 @@ class Queue:
             return "stopped"
 
     def _remember_stop(self, run_id, now):
+        if not is_storable_text(run_id):
+            return  # such an id can never be submitted, so there is nothing to refuse later
         # REPLACE: a second stop for the same unknown run restarts the clock.
         self._db.execute(
             "INSERT OR REPLACE INTO tombstones (run_id, created) VALUES (?, ?)", (run_id, now)
