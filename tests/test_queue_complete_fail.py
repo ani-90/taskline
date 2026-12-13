@@ -204,3 +204,31 @@ def test_the_same_request_is_a_duplicate_whatever_state_the_run_is_in(open_queue
 
     assert queue.submit(request()) == "duplicate"
     assert queue.get("r1") == before
+
+
+# A retried run keeps its place in line
+
+
+def test_a_retried_run_keeps_its_original_submit_order(open_queue, clock):
+    queue = open_queue(per_user_limit=9)
+    queue.submit(request("older", user_id=1))
+    queue.submit(request("newer", user_id=2))
+    older = queue.claim()
+    assert older["run_id"] == "older"
+    queue.fail("older", older["lease_token"], "site down", retryable=True)
+
+    clock.advance(2)  # the 2 s backoff is over
+
+    assert [queue.claim()["run_id"], queue.claim()["run_id"]] == ["older", "newer"]
+
+
+def test_a_retried_run_still_loses_to_a_higher_priority_run(open_queue, clock):
+    queue = open_queue(per_user_limit=9)
+    queue.submit(request("older", user_id=1, priority=5))
+    older = queue.claim()
+    queue.fail("older", older["lease_token"], "site down", retryable=True)
+    queue.submit(request("urgent", user_id=2, priority=9))
+
+    clock.advance(2)
+
+    assert [queue.claim()["run_id"], queue.claim()["run_id"]] == ["urgent", "older"]

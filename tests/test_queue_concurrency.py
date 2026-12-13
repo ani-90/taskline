@@ -1,6 +1,7 @@
 """Part A under real contention: threads, processes, and workers that die."""
 
 import multiprocessing
+import sqlite3
 import threading
 
 import pytest
@@ -235,3 +236,37 @@ def test_many_processes_can_open_a_brand_new_file_at_the_same_moment(tmp_path):
     results = run_processes(workers.open_fresh_file, str(tmp_path / "fresh.db"), 6)
 
     assert results == ["ok"] * 6
+
+
+# Waiting for the write lock
+
+
+def test_a_call_waits_for_the_write_lock_and_goes_through_when_it_is_released(db_path, clock):
+    Queue(db_path, clock).close()  # create the file and its tables
+    queue_ready, go, finished, answer = threading.Event(), threading.Event(), threading.Event(), []
+
+    def submit_when_told():
+        queue = Queue(db_path, clock)
+        queue_ready.set()
+        go.wait(WAIT)
+        answer.append(queue.submit(request()))
+        queue.close()
+        finished.set()
+
+    worker = threading.Thread(target=submit_when_told)
+    worker.start()
+    assert queue_ready.wait(WAIT)
+
+    holder = sqlite3.connect(db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")  # another program is in the middle of a write
+    try:
+        go.set()
+        assert not finished.wait(0.4), "the submit should be waiting for the lock, not failing"
+        assert answer == []
+    finally:
+        holder.execute("COMMIT")
+        holder.close()
+
+    assert finished.wait(WAIT), "the submit should go through once the lock is released"
+    worker.join(WAIT)
+    assert answer == ["accepted"]

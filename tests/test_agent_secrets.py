@@ -158,3 +158,38 @@ def test_redact_args_copies_deeply():
     safe["a"].append(3)
 
     assert args == {"a": [1, 2]}
+
+
+# An error that quotes the secret in an escaped form
+
+
+def test_scrub_text_also_removes_the_secret_as_repr_and_json_write_it():
+    tool = login_tool(Spy("x"))
+    for secret in ("ab\ncd", "café", 'say "hi"', "it's", "tab\there"):
+        args = {"user": "asha", "code": secret}
+        for quoted in (secret, repr(secret), json.dumps(secret), json.dumps(secret, ensure_ascii=False)):
+            scrubbed = scrub_text(tool, args, f"bad code {quoted} for asha")
+            assert scrubbed.startswith("bad code ")
+            assert scrubbed.endswith(" for asha")
+            assert all(
+                spelling not in scrubbed
+                for spelling in (secret, repr(secret)[1:-1], json.dumps(secret)[1:-1])
+                if spelling
+            ), (secret, quoted, scrubbed)
+
+
+def test_an_exception_that_quotes_the_secret_with_repr_is_scrubbed_before_the_model_sees_it():
+    secret = "ab\ncd"
+    spy = Spy(ValueError(f"wrong code {secret!r}"))
+    pipeline = make_pipeline([login_tool(spy)])
+
+    turn = pipeline.tool_call(login(secret))
+
+    assert error_of(turn) == "tool_error: ValueError: wrong code '[redacted]'"
+    assert secret not in everything_we_wrote(pipeline, turn)
+
+
+def test_an_empty_secret_is_never_replaced_everywhere():
+    tool = login_tool(Spy("x"))
+
+    assert scrub_text(tool, {"user": "asha", "code": ""}, "nothing to hide") == "nothing to hide"
