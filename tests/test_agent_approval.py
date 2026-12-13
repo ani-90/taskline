@@ -115,6 +115,14 @@ def just_a_string(question):
     return "approve"
 
 
+def a_bare_yes(question):
+    return "yes"
+
+
+def a_bare_true(question):
+    return True
+
+
 def returns_none(question):
     return None
 
@@ -130,7 +138,7 @@ def raises(question):
 @pytest.mark.parametrize(
     "approve",
     [wrong_id, no_id, no_decision, other_decision, capitalised, boolean_decision,
-     extra_key, just_a_string, returns_none, a_list, raises, None],
+     extra_key, just_a_string, a_bare_yes, a_bare_true, returns_none, a_list, raises, None],
 )
 def test_anything_other_than_a_matching_approve_is_a_no(approve):
     spy = Spy("paid")
